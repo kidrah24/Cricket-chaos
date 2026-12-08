@@ -1,3 +1,4 @@
+import { ArrayBufferTarget, Muxer } from 'mp4-muxer';
 import { HudSnapshot } from './types';
 
 const BASE_WIDTH = 1080;
@@ -5,6 +6,8 @@ const BASE_HEIGHT = 1920;
 
 export const REEL_WIDTH = 720;
 export const REEL_HEIGHT = 1280;
+const TARGET_FPS = 24;
+const TARGET_VIDEO_BITRATE = 550_000;
 
 export interface ReelVerdict {
   totalScore: number;
@@ -249,49 +252,87 @@ export function drawReelCompositeFrame(
   ctx.restore();
 }
 
+// Probe WebCodecs H.264 encoder support eagerly at module load so start() is synchronous
+let cachedWebCodecsConfig: VideoEncoderConfig | null = null;
+let webCodecsProbed = false;
+
+async function probeWebCodecsSupport(): Promise<VideoEncoderConfig | null> {
+  if (webCodecsProbed) return cachedWebCodecsConfig;
+  webCodecsProbed = true;
+  if (
+    typeof window === 'undefined' ||
+    typeof VideoEncoder === 'undefined' ||
+    typeof VideoFrame === 'undefined'
+  ) {
+    return null;
+  }
+
+  const codecs = [
+    'avc1.42001f',
+    'avc1.42E01F',
+    'avc1.4d001f',
+    'avc1.64001f',
+    'avc1.420028',
+  ];
+
+  for (const codec of codecs) {
+    const candidates: VideoEncoderConfig[] = [
+      {
+        codec,
+        width: REEL_WIDTH,
+        height: REEL_HEIGHT,
+        bitrate: TARGET_VIDEO_BITRATE,
+        framerate: TARGET_FPS,
+        latencyMode: 'realtime',
+        avc: { format: 'avc' },
+      },
+      {
+        codec,
+        width: REEL_WIDTH,
+        height: REEL_HEIGHT,
+        bitrate: TARGET_VIDEO_BITRATE,
+        framerate: TARGET_FPS,
+        avc: { format: 'avc' },
+      },
+    ];
+
+    for (const cfg of candidates) {
+      try {
+        const res = await VideoEncoder.isConfigSupported(cfg);
+        if (res.supported) {
+          cachedWebCodecsConfig = res.config ?? cfg;
+          return cachedWebCodecsConfig;
+        }
+      } catch {
+        // Try next codec candidate
+      }
+    }
+  }
+  return null;
+}
+
+if (typeof window !== 'undefined') {
+  void probeWebCodecsSupport();
+}
+
 interface ReelFormat {
   mimeType: string;
   extension: 'mp4' | 'webm';
-  supportsAudio: boolean;
 }
 
-function pickSupportedMimeType(hasAudio: boolean): ReelFormat | null {
+function pickMediaRecorderMimeType(): ReelFormat | null {
   if (typeof MediaRecorder === 'undefined') return null;
-
-  const mp4WithAudio: ReelFormat[] = [
-    { mimeType: 'video/mp4;codecs=avc1.42E01F,mp4a.40.2', extension: 'mp4', supportsAudio: true },
-    { mimeType: 'video/mp4;codecs=avc1.42001F,mp4a.40.2', extension: 'mp4', supportsAudio: true },
-    { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', extension: 'mp4', supportsAudio: true },
-    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', extension: 'mp4', supportsAudio: true },
-    { mimeType: 'video/mp4', extension: 'mp4', supportsAudio: true },
+  const candidates: ReelFormat[] = [
+    { mimeType: 'video/mp4;codecs=avc1.42E01F', extension: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1.42001F', extension: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1.42E01E', extension: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1', extension: 'mp4' },
+    { mimeType: 'video/mp4', extension: 'mp4' },
+    { mimeType: 'video/webm;codecs=vp8', extension: 'webm' },
+    { mimeType: 'video/webm;codecs=vp9', extension: 'webm' },
+    { mimeType: 'video/webm', extension: 'webm' },
   ];
-
-  const mp4VideoOnly: ReelFormat[] = [
-    { mimeType: 'video/mp4;codecs=avc1.42E01F', extension: 'mp4', supportsAudio: false },
-    { mimeType: 'video/mp4;codecs=avc1.42001F', extension: 'mp4', supportsAudio: false },
-    { mimeType: 'video/mp4;codecs=avc1.42E01E', extension: 'mp4', supportsAudio: false },
-    { mimeType: 'video/mp4;codecs=avc1', extension: 'mp4', supportsAudio: false },
-    { mimeType: 'video/mp4', extension: 'mp4', supportsAudio: false },
-  ];
-
-  const webmFallback: ReelFormat[] = hasAudio
-    ? [
-        { mimeType: 'video/webm;codecs=vp8,opus', extension: 'webm', supportsAudio: true },
-        { mimeType: 'video/webm;codecs=vp9,opus', extension: 'webm', supportsAudio: true },
-        { mimeType: 'video/webm', extension: 'webm', supportsAudio: false },
-      ]
-    : [
-        { mimeType: 'video/webm;codecs=vp8', extension: 'webm', supportsAudio: false },
-        { mimeType: 'video/webm;codecs=vp9', extension: 'webm', supportsAudio: false },
-        { mimeType: 'video/webm', extension: 'webm', supportsAudio: false },
-      ];
-
-  // Always prefer MP4 (with audio if available, otherwise video-only MP4) over WebM
-  const ordered = hasAudio
-    ? [...mp4WithAudio, ...mp4VideoOnly, ...webmFallback]
-    : [...mp4VideoOnly, ...webmFallback];
-
-  for (const c of ordered) {
+  for (const c of candidates) {
     if (MediaRecorder.isTypeSupported(c.mimeType)) {
       return c;
     }
@@ -302,21 +343,37 @@ function pickSupportedMimeType(hasAudio: boolean): ReelFormat | null {
 export class ReelRecorder {
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private offscreenCtx: CanvasRenderingContext2D | null = null;
-  private videoTrack: MediaStreamTrack | null = null;
+  private active = false;
+  private paused = false;
+  private startedAt = 0;
+  private pausedAt = 0;
+  private totalPausedMs = 0;
+  private lastPushAt = 0;
+
+  // Primary path: WebCodecs VideoEncoder + mp4-muxer (true non-fragmented fast-start MP4)
+  private encoder: VideoEncoder | null = null;
+  private muxer: Muxer<ArrayBufferTarget> | null = null;
+  private muxerTarget: ArrayBufferTarget | null = null;
+  private encodedFrames = 0;
+  private lastTimestampUs = -1;
+  private webCodecsErrored = false;
+
+  // Fallback path: MediaRecorder
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
-  private active = false;
-  private startedAt = 0;
-  private lastPushAt = 0;
-  private chosenMime: { mimeType: string; extension: 'mp4' | 'webm' } | null = null;
+  private chosenMime: ReelFormat | null = null;
   private combinedStream: MediaStream | null = null;
 
   public static isSupported(): boolean {
-    if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') return false;
+    if (typeof window === 'undefined') return false;
+    const hasWebCodecs =
+      typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+    if (hasWebCodecs) return true;
     const testCanvas = document.createElement('canvas');
     return (
+      typeof MediaRecorder !== 'undefined' &&
       typeof testCanvas.captureStream === 'function' &&
-      (pickSupportedMimeType(false) !== null || pickSupportedMimeType(true) !== null)
+      pickMediaRecorderMimeType() !== null
     );
   }
 
@@ -330,8 +387,74 @@ export class ReelRecorder {
     const canvas = document.createElement('canvas');
     canvas.width = REEL_WIDTH;
     canvas.height = REEL_HEIGHT;
-    // Keep the recording canvas mounted offscreen in the DOM so mobile Safari/Chrome
-    // compositors actively sample frames instead of throttling an unattached canvas.
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+
+    this.offscreenCanvas = canvas;
+    this.offscreenCtx = ctx;
+    this.startedAt = performance.now();
+    this.pausedAt = 0;
+    this.totalPausedMs = 0;
+    this.lastPushAt = 0;
+    this.paused = false;
+
+    // Paint initial frame
+    ctx.fillStyle = '#163414';
+    ctx.fillRect(0, 0, REEL_WIDTH, REEL_HEIGHT);
+
+    // 1. Try WebCodecs + mp4-muxer (produces standard non-fragmented MP4 with exact duration)
+    if (
+      cachedWebCodecsConfig &&
+      typeof VideoEncoder !== 'undefined' &&
+      typeof VideoFrame !== 'undefined'
+    ) {
+      try {
+        const target = new ArrayBufferTarget();
+        const muxer = new Muxer({
+          target,
+          video: {
+            codec: 'avc',
+            width: REEL_WIDTH,
+            height: REEL_HEIGHT,
+          },
+          fastStart: 'in-memory',
+          firstTimestampBehavior: 'offset',
+        });
+        const encoder = new VideoEncoder({
+          output: (chunk, meta) => {
+            muxer.addVideoChunk(chunk, meta);
+          },
+          error: () => {
+            this.webCodecsErrored = true;
+          },
+        });
+        encoder.configure(cachedWebCodecsConfig);
+
+        this.muxerTarget = target;
+        this.muxer = muxer;
+        this.encoder = encoder;
+        this.encodedFrames = 0;
+        this.lastTimestampUs = -1;
+        this.webCodecsErrored = false;
+        this.active = true;
+        return true;
+      } catch {
+        this.cleanupWebCodecs();
+      }
+    }
+
+    // 2. Fallback to MediaRecorder if WebCodecs H.264 is unavailable
+    if (typeof canvas.captureStream !== 'function') {
+      this.cleanupAll();
+      return false;
+    }
+
+    const format = pickMediaRecorderMimeType();
+    if (!format) {
+      this.cleanupAll();
+      return false;
+    }
+
     canvas.style.position = 'fixed';
     canvas.style.left = '-9999px';
     canvas.style.top = '0';
@@ -344,66 +467,33 @@ export class ReelRecorder {
       document.body.appendChild(canvas);
     }
 
-    const ctx = canvas.getContext('2d');
-    if (!ctx || typeof canvas.captureStream !== 'function') {
-      if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
-      return false;
-    }
-
-    // Record clean video-only MP4 so mobile MediaRecorder never stalls audio/video PTS at 0.01s
-    const format = pickSupportedMimeType(false);
-    if (!format) {
-      if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
-      return false;
-    }
-
-    this.offscreenCanvas = canvas;
-    this.offscreenCtx = ctx;
-    this.chosenMime = format;
+    const videoStream = canvas.captureStream(TARGET_FPS);
+    const stream = new MediaStream(videoStream.getVideoTracks());
+    this.combinedStream = stream;
     this.chunks = [];
 
-    // Paint initial backdrop so captureStream has an immediate valid frame
-    ctx.fillStyle = '#163414';
-    ctx.fillRect(0, 0, REEL_WIDTH, REEL_HEIGHT);
-
-    const videoStream = canvas.captureStream(24);
-    const videoTracks = videoStream.getVideoTracks();
-    this.videoTrack = videoTracks[0] ?? null;
-    this.combinedStream = new MediaStream(videoTracks);
-
-    const tryStartRecorder = (stream: MediaStream, fmt: ReelFormat): boolean => {
-      try {
-        const rec = new MediaRecorder(stream, {
-          mimeType: fmt.mimeType,
-          videoBitsPerSecond: 550_000,
-        });
-        rec.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) {
-            this.chunks.push(ev.data);
-          }
-        };
-        rec.onerror = () => {
-          this.active = false;
-        };
-        // Start WITHOUT a timeslice so MP4 writes a complete non-fragmented moov duration header on stop()
-        rec.start();
-        this.recorder = rec;
-        this.chosenMime = fmt;
-        this.active = true;
-        this.startedAt = performance.now();
-        this.lastPushAt = 0;
-        return true;
-      } catch {
-        return false;
-      }
-    };
-
-    if (tryStartRecorder(this.combinedStream, format)) {
+    try {
+      const rec = new MediaRecorder(stream, {
+        mimeType: format.mimeType,
+        videoBitsPerSecond: TARGET_VIDEO_BITRATE,
+      });
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          this.chunks.push(ev.data);
+        }
+      };
+      rec.onerror = () => {
+        this.active = false;
+      };
+      rec.start();
+      this.recorder = rec;
+      this.chosenMime = format;
+      this.active = true;
       return true;
+    } catch {
+      this.abort();
+      return false;
     }
-
-    this.abort();
-    return false;
   }
 
   public pushFrame(
@@ -412,23 +502,44 @@ export class ReelRecorder {
     verdict: ReelVerdict | null = null,
     force = false
   ): void {
-    if (!this.active || !this.offscreenCtx) return;
+    if (!this.active || this.paused || !this.offscreenCtx || !this.offscreenCanvas) return;
     const now = performance.now();
     // Cap composite redraws at ~24fps to match compact MP4 capture and stay smooth on mobile
     if (!force && now - this.lastPushAt < 40) return;
     this.lastPushAt = now;
+
     drawReelCompositeFrame(this.offscreenCtx, sourceCanvas, hud, verdict);
-    const track = this.videoTrack as (MediaStreamTrack & { requestFrame?: () => void }) | null;
-    if (track && typeof track.requestFrame === 'function') {
+
+    if (this.encoder && !this.webCodecsErrored && this.encoder.state === 'configured') {
+      // Backpressure guard so slower mobile GPUs don't queue stale frames
+      if (!force && this.encoder.encodeQueueSize > 4) return;
+      const elapsedMs = Math.max(0, now - this.startedAt - this.totalPausedMs);
+      const rawUs = Math.round(elapsedMs * 1000);
+      const timestampUs =
+        this.lastTimestampUs < 0 ? 0 : Math.max(this.lastTimestampUs + 16_000, rawUs);
+
+      let frame: VideoFrame | null = null;
       try {
-        track.requestFrame();
+        frame = new VideoFrame(this.offscreenCanvas, {
+          timestamp: timestampUs,
+          duration: Math.round(1_000_000 / TARGET_FPS),
+        });
+        const isKeyFrame = this.encodedFrames % (TARGET_FPS * 2) === 0;
+        this.encoder.encode(frame, { keyFrame: isKeyFrame });
+        this.lastTimestampUs = timestampUs;
+        this.encodedFrames++;
       } catch {
-        // Ignore on browsers where requestFrame is unsupported on timed streams
+        this.webCodecsErrored = true;
+      } finally {
+        if (frame) frame.close();
       }
     }
   }
 
   public pause(): void {
+    if (!this.active || this.paused) return;
+    this.paused = true;
+    this.pausedAt = performance.now();
     if (this.recorder && this.recorder.state === 'recording') {
       try {
         this.recorder.pause();
@@ -439,6 +550,12 @@ export class ReelRecorder {
   }
 
   public resume(): void {
+    if (!this.active || !this.paused) return;
+    this.paused = false;
+    if (this.pausedAt > 0) {
+      this.totalPausedMs += Math.max(0, performance.now() - this.pausedAt);
+      this.pausedAt = 0;
+    }
     if (this.recorder && this.recorder.state === 'paused') {
       try {
         this.recorder.resume();
@@ -448,15 +565,59 @@ export class ReelRecorder {
     }
   }
 
-  public stop(): Promise<RecordedReel | null> {
-    const rec = this.recorder;
-    const format = this.chosenMime;
-    if (!rec || !format || !this.active) {
-      return Promise.resolve(null);
+  public async stop(): Promise<RecordedReel | null> {
+    if (!this.active) return null;
+    this.active = false;
+    if (this.paused && this.pausedAt > 0) {
+      this.totalPausedMs += Math.max(0, performance.now() - this.pausedAt);
+      this.pausedAt = 0;
+      this.paused = false;
     }
 
-    this.active = false;
-    const durationMs = Math.max(0, Math.round(performance.now() - this.startedAt));
+    const durationMs = Math.max(
+      0,
+      Math.round(performance.now() - this.startedAt - this.totalPausedMs)
+    );
+
+    // 1. Finalize WebCodecs + mp4-muxer recording
+    if (this.encoder && this.muxer && this.muxerTarget) {
+      const encoder = this.encoder;
+      const muxer = this.muxer;
+      const target = this.muxerTarget;
+      try {
+        if (!this.webCodecsErrored && encoder.state === 'configured' && this.encodedFrames > 0) {
+          await encoder.flush();
+          muxer.finalize();
+          const buffer = target.buffer;
+          this.cleanupAll();
+          if (buffer.byteLength === 0) return null;
+          const mimeType = 'video/mp4';
+          const blob = new Blob([buffer], { type: mimeType });
+          const url = URL.createObjectURL(blob);
+          return {
+            blob,
+            url,
+            mimeType,
+            extension: 'mp4',
+            durationMs,
+            width: REEL_WIDTH,
+            height: REEL_HEIGHT,
+          };
+        }
+      } catch {
+        // Fall through to cleanup
+      }
+      this.cleanupAll();
+      return null;
+    }
+
+    // 2. Finalize MediaRecorder fallback
+    const rec = this.recorder;
+    const format = this.chosenMime;
+    if (!rec || !format) {
+      this.cleanupAll();
+      return null;
+    }
 
     return new Promise((resolve) => {
       let settled = false;
@@ -467,8 +628,7 @@ export class ReelRecorder {
         settled = true;
         if (timeoutId) clearTimeout(timeoutId);
         const blob = new Blob(this.chunks, { type: format.mimeType });
-        this.cleanupTracks();
-        this.recorder = null;
+        this.cleanupAll();
         if (blob.size === 0) {
           resolve(null);
           return;
@@ -490,7 +650,6 @@ export class ReelRecorder {
         return;
       }
 
-      // Guard against browsers where MediaRecorder.onstop stalls while allowing mobile MP4 moov flush
       timeoutId = setTimeout(finalize, 5000);
       rec.onstop = finalize;
       rec.onerror = finalize;
@@ -504,6 +663,7 @@ export class ReelRecorder {
 
   public abort(): void {
     this.active = false;
+    this.paused = false;
     if (this.recorder && this.recorder.state !== 'inactive') {
       try {
         this.recorder.stop();
@@ -511,12 +671,29 @@ export class ReelRecorder {
         // Ignore
       }
     }
-    this.cleanupTracks();
-    this.recorder = null;
-    this.chunks = [];
+    this.cleanupAll();
   }
 
-  private cleanupTracks(): void {
+  private cleanupWebCodecs(): void {
+    if (this.encoder) {
+      try {
+        if (this.encoder.state !== 'closed') {
+          this.encoder.close();
+        }
+      } catch {
+        // Ignore
+      }
+      this.encoder = null;
+    }
+    this.muxer = null;
+    this.muxerTarget = null;
+    this.encodedFrames = 0;
+    this.lastTimestampUs = -1;
+    this.webCodecsErrored = false;
+  }
+
+  private cleanupAll(): void {
+    this.cleanupWebCodecs();
     if (this.combinedStream) {
       for (const track of this.combinedStream.getTracks()) {
         if (track.kind === 'video') {
@@ -525,7 +702,9 @@ export class ReelRecorder {
       }
       this.combinedStream = null;
     }
-    this.videoTrack = null;
+    this.recorder = null;
+    this.chunks = [];
+    this.chosenMime = null;
     if (this.offscreenCanvas) {
       if (this.offscreenCanvas.parentNode) {
         this.offscreenCanvas.parentNode.removeChild(this.offscreenCanvas);
