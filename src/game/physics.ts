@@ -11,7 +11,8 @@ export interface CollisionEvents {
   hitBars: ObstacleBar[];
   hitBumpers: RoundBumper[];
   hitWall: boolean;
-  hitStumps: boolean;
+  hitTopStumps: boolean;
+  hitBowlerStumps: boolean;
 }
 
 const MAX_BALL_SPEED = 1360;
@@ -267,9 +268,7 @@ function collideRoundBumper(ball: BallEntity, bumper: RoundBumper): boolean {
 /**
  * Small center stumps collision (acts as tiny wicket obstacle).
  */
-function collideStumps(ball: BallEntity): boolean {
-  const sx = PITCH.centerX;
-  const sy = PITCH.batsmanStumpsY;
+function collideStumpsAt(ball: BallEntity, sx: number, sy: number): boolean {
   const halfW = 16;
   const halfH = 6;
   const closestX = clamp(ball.x, sx - halfW, sx + halfW);
@@ -310,7 +309,8 @@ export function stepBallPhysics(
     hitBars: [],
     hitBumpers: [],
     hitWall: false,
-    hitStumps: false,
+    hitTopStumps: false,
+    hitBowlerStumps: false,
   };
 
   for (let i = 0; i < substeps; i++) {
@@ -334,8 +334,12 @@ export function stepBallPhysics(
       }
     }
 
-    if (collideStumps(ball)) {
-      events.hitStumps = true;
+    if (collideStumpsAt(ball, PITCH.centerX, PITCH.batsmanStumpsY)) {
+      events.hitTopStumps = true;
+    }
+
+    if (collideStumpsAt(ball, PITCH.centerX, PITCH.bowlerStumpsY)) {
+      events.hitBowlerStumps = true;
     }
 
     if (collideRoundedBoundary(ball)) {

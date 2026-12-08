@@ -34,6 +34,7 @@ export interface RenderState {
   batSwingTimer: number; // 0..1 animation after strike
   bowlerThrowTimer: number; // 0..1 animation during delivery
   stumpsScattered: number; // 0..1 visual scatter when hit
+  bowlerStumpsScattered: number; // 0..1 visual scatter for bowler-end stumps
   time: number;
   shakeX: number;
   shakeY: number;
@@ -211,7 +212,50 @@ function drawTurfField(ctx: CanvasRenderingContext2D): void {
   ctx.stroke();
 }
 
-function drawCentralPitch(ctx: CanvasRenderingContext2D, stumpsScattered: number): void {
+function drawWicketStumps(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  scattered: number
+): void {
+  const offsets = [-11, 0, 11];
+  for (let i = 0; i < offsets.length; i++) {
+    const ox = offsets[i];
+    const tilt = scattered > 0 ? (i - 1) * scattered * 0.45 : 0;
+    ctx.save();
+    ctx.translate(sx + ox, sy);
+    ctx.rotate(tilt);
+
+    ctx.fillStyle = '#D99B43';
+    ctx.strokeStyle = '#1C1917';
+    ctx.lineWidth = 2;
+    drawRoundedRectPath(ctx, -3, -24, 6, 24, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Bails on top of stumps (or flying off if scattered)
+  ctx.save();
+  ctx.translate(sx, sy - 25 - scattered * 12);
+  ctx.rotate(scattered * 0.6);
+  ctx.fillStyle = '#FDE68A';
+  ctx.strokeStyle = '#1C1917';
+  ctx.lineWidth = 1.6;
+  drawRoundedRectPath(ctx, -13, -2.5, 12, 4, 1.5);
+  ctx.fill();
+  ctx.stroke();
+  drawRoundedRectPath(ctx, 1, -2.5, 12, 4, 1.5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCentralPitch(
+  ctx: CanvasRenderingContext2D,
+  stumpsScattered: number,
+  bowlerStumpsScattered: number
+): void {
   // Subtle drop shadow under pitch strip
   ctx.fillStyle = 'rgba(25, 60, 14, 0.16)';
   ctx.fillRect(PITCH.x - 2, PITCH.y + 3, PITCH.width + 4, PITCH.height);
@@ -265,39 +309,10 @@ function drawCentralPitch(ctx: CanvasRenderingContext2D, stumpsScattered: number
   ctx.stroke();
 
   // Top wooden stumps (behind batsman)
-  const sx = PITCH.centerX;
-  const sy = PITCH.batsmanStumpsY;
-  const offsets = [-11, 0, 11];
-  for (let i = 0; i < offsets.length; i++) {
-    const ox = offsets[i];
-    const tilt = stumpsScattered > 0 ? (i - 1) * stumpsScattered * 0.45 : 0;
-    ctx.save();
-    ctx.translate(sx + ox, sy);
-    ctx.rotate(tilt);
+  drawWicketStumps(ctx, PITCH.centerX, PITCH.batsmanStumpsY, stumpsScattered);
 
-    ctx.fillStyle = '#D99B43';
-    ctx.strokeStyle = '#1C1917';
-    ctx.lineWidth = 2;
-    drawRoundedRectPath(ctx, -3, -24, 6, 24, 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Bails on top of stumps (or flying off if scattered)
-  ctx.save();
-  ctx.translate(sx, sy - 25 - stumpsScattered * 12);
-  ctx.rotate(stumpsScattered * 0.6);
-  ctx.fillStyle = '#FDE68A';
-  ctx.strokeStyle = '#1C1917';
-  ctx.lineWidth = 1.6;
-  drawRoundedRectPath(ctx, -13, -2.5, 12, 4, 1.5);
-  ctx.fill();
-  ctx.stroke();
-  drawRoundedRectPath(ctx, 1, -2.5, 12, 4, 1.5);
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
+  // Bottom wooden stumps (at bowler's bowling crease)
+  drawWicketStumps(ctx, PITCH.centerX, PITCH.bowlerStumpsY, bowlerStumpsScattered);
 }
 
 function drawScoringZone(
@@ -914,7 +929,7 @@ export function renderArena(ctx: CanvasRenderingContext2D, state: RenderState): 
     drawScoringZone(ctx, zone, state.zonesUnlocked, inFlight, state.time);
   }
 
-  drawCentralPitch(ctx, state.stumpsScattered);
+  drawCentralPitch(ctx, state.stumpsScattered, state.bowlerStumpsScattered);
   drawDeliveryArc(ctx, state.phase);
 
   for (const bar of state.bars) {

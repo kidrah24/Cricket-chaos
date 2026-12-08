@@ -14,6 +14,7 @@ import {
   SETTLE_SPEED_THRESHOLD,
   stepBallPhysics,
 } from '../game/physics';
+import { RecordedReel, ReelRecorder, ReelVerdict } from '../game/reelRecorder';
 import { renderArena, RenderState } from '../game/renderer';
 import {
   BallEntity,
@@ -33,8 +34,11 @@ interface CricketCanvasProps {
   screenState: GameScreenState;
   gameSessionId: number;
   targetScore: number;
+  autoRecordReel: boolean;
   onHudUpdate: (snapshot: HudSnapshot) => void;
-  onOverComplete: (outcomes: BallOutcome[], totalScore: number) => void;
+  onOverComplete: (outcomes: BallOutcome[], totalScore: number, willFinalizeReel: boolean) => void;
+  onReelReady: (reel: RecordedReel | null) => void;
+  onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
 }
 
 const TOTAL_BALLS = 6;
@@ -64,8 +68,11 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
   screenState,
   gameSessionId,
   targetScore,
+  autoRecordReel,
   onHudUpdate,
   onOverComplete,
+  onReelReady,
+  onCanvasReady,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const screenStateRef = useRef<GameScreenState>(screenState);
@@ -74,8 +81,13 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
   const targetScoreRef = useRef<number>(targetScore);
   targetScoreRef.current = targetScore;
 
-  const callbacksRef = useRef({ onHudUpdate, onOverComplete });
-  callbacksRef.current = { onHudUpdate, onOverComplete };
+  const autoRecordReelRef = useRef<boolean>(autoRecordReel);
+  autoRecordReelRef.current = autoRecordReel;
+
+  const reelRecorderRef = useRef<ReelRecorder>(new ReelRecorder());
+
+  const callbacksRef = useRef({ onHudUpdate, onOverComplete, onReelReady, onCanvasReady });
+  callbacksRef.current = { onHudUpdate, onOverComplete, onReelReady, onCanvasReady };
 
   const initialLayoutRef = useRef<ReturnType<typeof generateArenaLayout> | null>(null);
   if (!initialLayoutRef.current) {
@@ -125,6 +137,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     batSwingTimer: 0,
     bowlerThrowTimer: 0,
     stumpsScattered: 0,
+    bowlerStumpsScattered: 0,
     time: 0,
     targetBeatenThisOver: false,
     lastCalloutText: null as string | null,
@@ -147,6 +160,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     s.lastCalloutText = null;
     s.targetBeatenThisOver = false;
     s.stumpsScattered = 0;
+    s.bowlerStumpsScattered = 0;
     s.batSwingTimer = 0;
     s.hitstop = 0;
     s.shakeTime = 0;
@@ -159,6 +173,12 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
 
     if (screenStateRef.current === 'PLAYING') {
       startNextDelivery();
+      reelRecorderRef.current.abort();
+      if (autoRecordReelRef.current && ReelRecorder.isSupported() && canvasRef.current) {
+        if (reelRecorderRef.current.start(soundEngine.getAudioStream())) {
+          reelRecorderRef.current.pushFrame(canvasRef.current, buildHudSnapshot(), null, true);
+        }
+      }
     } else {
       s.phase = 'IDLE';
       s.ball.x = PITCH.deliveryStartX;
@@ -171,15 +191,53 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameSessionId]);
 
-  // Also kick off delivery when transitioning from TITLE_MENU -> PLAYING on session 1
+  // Manage screen transitions (start recording on play, pause/resume recording)
   useEffect(() => {
     const s = simRef.current;
-    if (screenState === 'PLAYING' && s.phase === 'IDLE') {
-      startNextDelivery();
-      emitHud(true);
+    if (screenState === 'PLAYING') {
+      if (s.phase === 'IDLE') {
+        startNextDelivery();
+        emitHud(true);
+        reelRecorderRef.current.abort();
+        if (autoRecordReelRef.current && ReelRecorder.isSupported() && canvasRef.current) {
+          if (reelRecorderRef.current.start(soundEngine.getAudioStream())) {
+            reelRecorderRef.current.pushFrame(canvasRef.current, buildHudSnapshot(), null, true);
+          }
+        }
+      } else {
+        reelRecorderRef.current.resume();
+      }
+    } else if (screenState === 'PAUSED') {
+      reelRecorderRef.current.pause();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screenState]);
+
+  // Sync manual Reel recording toggle during gameplay
+  useEffect(() => {
+    if (screenStateRef.current !== 'PLAYING') return;
+    if (autoRecordReel) {
+      if (!reelRecorderRef.current.isRecording() && ReelRecorder.isSupported() && canvasRef.current) {
+        if (reelRecorderRef.current.start(soundEngine.getAudioStream())) {
+          reelRecorderRef.current.pushFrame(canvasRef.current, buildHudSnapshot(), null, true);
+        }
+      }
+    } else if (reelRecorderRef.current.isRecording()) {
+      reelRecorderRef.current.stop().then((reel) => {
+        callbacksRef.current.onReelReady(reel);
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRecordReel]);
+
+  // Only register canvas element and abort recorder on true unmount
+  useEffect(() => {
+    callbacksRef.current.onCanvasReady?.(canvasRef.current);
+    return () => {
+      callbacksRef.current.onCanvasReady?.(null);
+      reelRecorderRef.current.abort();
+    };
+  }, []);
 
   function startNextDelivery(): void {
     const s = simRef.current;
@@ -192,6 +250,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     s.wallBounces = 0;
     s.zonesUnlocked = false;
     s.stumpsScattered = 0;
+    s.bowlerStumpsScattered = 0;
     s.isAiming = false;
     s.dragOrigin = null;
     s.dragCurrent = null;
@@ -319,16 +378,12 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     emitHud(true);
   }
 
-  function emitHud(force = false): void {
+  function buildHudSnapshot(): HudSnapshot {
     const s = simRef.current;
     const powerPct = s.isAiming ? Math.round(s.aimPower * 100) : 0;
-    const target = targetScoreRef.current;
-    const sig = `${s.score}|${target}|${s.ballsLeft}|${s.currentBallIndex}|${s.phase}|${powerPct}|${s.isAiming}|${s.obstacleBounces}|${s.zonesUnlocked}|${s.outcomes.length}`;
-    if (!force && sig === s.lastHudSig) return;
-    s.lastHudSig = sig;
-    callbacksRef.current.onHudUpdate({
+    return {
       score: s.score,
-      targetScore: target,
+      targetScore: targetScoreRef.current,
       ballsLeft: s.ballsLeft,
       currentBallIndex: s.currentBallIndex,
       phase: s.phase,
@@ -338,7 +393,17 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
       zonesUnlocked: s.zonesUnlocked,
       outcomes: [...s.outcomes],
       lastCallout: s.lastCalloutText,
-    });
+    };
+  }
+
+  function emitHud(force = false): void {
+    const s = simRef.current;
+    const powerPct = s.isAiming ? Math.round(s.aimPower * 100) : 0;
+    const target = targetScoreRef.current;
+    const sig = `${s.score}|${target}|${s.ballsLeft}|${s.currentBallIndex}|${s.phase}|${powerPct}|${s.isAiming}|${s.obstacleBounces}|${s.zonesUnlocked}|${s.outcomes.length}`;
+    if (!force && sig === s.lastHudSig) return;
+    s.lastHudSig = sig;
+    callbacksRef.current.onHudUpdate(buildHudSnapshot());
   }
 
   // Main 60fps simulation & render loop
@@ -574,13 +639,22 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
               s.shakeMag = 4.5;
             }
 
-            if (events.hitStumps) {
+            if (events.hitTopStumps) {
               s.stumpsScattered = 1;
               s.obstacleBounces++;
               if (!s.zonesUnlocked) s.zonesUnlocked = true;
               soundEngine.playStumpsClatter();
               addCallout(PITCH.centerX, PITCH.batsmanStumpsY - 26, 'STUMPS!', '#FCD34D', undefined, 0.82);
               spawnParticles(PITCH.centerX, PITCH.batsmanStumpsY, 8, ['#FDE68A', '#D99B43'], 60, 150, 'circle', 0.4);
+            }
+
+            if (events.hitBowlerStumps) {
+              s.bowlerStumpsScattered = 1;
+              s.obstacleBounces++;
+              if (!s.zonesUnlocked) s.zonesUnlocked = true;
+              soundEngine.playStumpsClatter();
+              addCallout(PITCH.centerX, PITCH.bowlerStumpsY - 26, 'STUMPS!', '#FCD34D', undefined, 0.82);
+              spawnParticles(PITCH.centerX, PITCH.bowlerStumpsY, 8, ['#FDE68A', '#D99B43'], 60, 150, 'circle', 0.4);
             }
 
             if (events.hitWall) {
@@ -598,7 +672,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
               s.phaseTimer = 0;
 
               const landedZone = s.zonesUnlocked
-                ? findZoneAtPoint(s.ball.x, s.ball.y, s.zones, 5)
+                ? findZoneAtPoint(s.ball.x, s.ball.y, s.zones, 8)
                 : null;
 
               const runs = landedZone ? landedZone.runs : 0;
@@ -699,15 +773,30 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
           } else if (s.phase === 'SETTLED') {
             s.phaseTimer += dt;
             if (s.phaseTimer >= 1.2) {
-              if (s.ballsLeft <= 0) {
+              if (s.ballsLeft <= 0 || s.score >= targetScoreRef.current) {
                 s.phase = 'IDLE';
                 if (s.score >= targetScoreRef.current) {
                   soundEngine.playOverComplete();
                 } else {
                   soundEngine.playOverLost();
                 }
+                const willFinalizeReel = reelRecorderRef.current.isRecording();
+                if (willFinalizeReel) {
+                  const snap = buildHudSnapshot();
+                  const finalVerdict: ReelVerdict = {
+                    totalScore: s.score,
+                    targetScore: targetScoreRef.current,
+                    didWin: s.score >= targetScoreRef.current,
+                  };
+                  reelRecorderRef.current.pushFrame(canvas, snap, finalVerdict, true);
+                  reelRecorderRef.current.stop().then((reel) => {
+                    callbacksRef.current.onReelReady(reel);
+                  });
+                } else {
+                  callbacksRef.current.onReelReady(null);
+                }
                 emitHud(true);
-                callbacksRef.current.onOverComplete([...s.outcomes], s.score);
+                callbacksRef.current.onOverComplete([...s.outcomes], s.score, willFinalizeReel);
               } else {
                 s.currentBallIndex++;
                 startNextDelivery();
@@ -749,6 +838,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
         batSwingTimer: s.batSwingTimer,
         bowlerThrowTimer: s.bowlerThrowTimer,
         stumpsScattered: s.stumpsScattered,
+        bowlerStumpsScattered: s.bowlerStumpsScattered,
         time: s.time,
         shakeX,
         shakeY,
@@ -757,6 +847,22 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
 
       renderArena(ctx, renderState);
       ctx.restore();
+
+      // Push 9:16 Reel composite frame when actively recording
+      if (reelRecorderRef.current.isRecording() && screenStateRef.current === 'PLAYING') {
+        const snap = buildHudSnapshot();
+        const showVerdict =
+          s.phase === 'SETTLED' &&
+          (s.ballsLeft <= 0 || s.score >= targetScoreRef.current) &&
+          s.phaseTimer >= 0.25
+            ? {
+                totalScore: s.score,
+                targetScore: targetScoreRef.current,
+                didWin: s.score >= targetScoreRef.current,
+              }
+            : null;
+        reelRecorderRef.current.pushFrame(canvas, snap, showVerdict);
+      }
 
       rafId = requestAnimationFrame(frame);
     };

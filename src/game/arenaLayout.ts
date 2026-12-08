@@ -24,6 +24,7 @@ export const PITCH = {
   batsmanY: 296,
   hitOriginX: 300,
   hitOriginY: 318,
+  bowlerStumpsY: 628,
   bowlerX: 300,
   bowlerY: 694,
   deliveryStartX: 300,
