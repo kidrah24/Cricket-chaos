@@ -151,7 +151,7 @@ export default function App() {
         setIsFinalizingReel(true);
         setTimeout(() => {
           setIsFinalizingReel(false);
-        }, 1800);
+        }, 5500);
       } else {
         setIsFinalizingReel(false);
       }

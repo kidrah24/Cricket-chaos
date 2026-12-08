@@ -175,7 +175,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
       startNextDelivery();
       reelRecorderRef.current.abort();
       if (autoRecordReelRef.current && ReelRecorder.isSupported() && canvasRef.current) {
-        if (reelRecorderRef.current.start(soundEngine.getAudioStream())) {
+        if (reelRecorderRef.current.start(null)) {
           reelRecorderRef.current.pushFrame(canvasRef.current, buildHudSnapshot(), null, true);
         }
       }
@@ -200,7 +200,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
         emitHud(true);
         reelRecorderRef.current.abort();
         if (autoRecordReelRef.current && ReelRecorder.isSupported() && canvasRef.current) {
-          if (reelRecorderRef.current.start(soundEngine.getAudioStream())) {
+          if (reelRecorderRef.current.start(null)) {
             reelRecorderRef.current.pushFrame(canvasRef.current, buildHudSnapshot(), null, true);
           }
         }
@@ -218,7 +218,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     if (screenStateRef.current !== 'PLAYING') return;
     if (autoRecordReel) {
       if (!reelRecorderRef.current.isRecording() && ReelRecorder.isSupported() && canvasRef.current) {
-        if (reelRecorderRef.current.start(soundEngine.getAudioStream())) {
+        if (reelRecorderRef.current.start(null)) {
           reelRecorderRef.current.pushFrame(canvasRef.current, buildHudSnapshot(), null, true);
         }
       }

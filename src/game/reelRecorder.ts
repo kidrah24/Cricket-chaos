@@ -302,6 +302,7 @@ function pickSupportedMimeType(hasAudio: boolean): ReelFormat | null {
 export class ReelRecorder {
   private offscreenCanvas: HTMLCanvasElement | null = null;
   private offscreenCtx: CanvasRenderingContext2D | null = null;
+  private videoTrack: MediaStreamTrack | null = null;
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
   private active = false;
@@ -323,19 +324,38 @@ export class ReelRecorder {
     return this.active;
   }
 
-  public start(audioStream: MediaStream | null): boolean {
+  public start(_audioStream?: MediaStream | null): boolean {
     this.abort();
 
     const canvas = document.createElement('canvas');
     canvas.width = REEL_WIDTH;
     canvas.height = REEL_HEIGHT;
-    const ctx = canvas.getContext('2d');
-    if (!ctx || typeof canvas.captureStream !== 'function') return false;
+    // Keep the recording canvas mounted offscreen in the DOM so mobile Safari/Chrome
+    // compositors actively sample frames instead of throttling an unattached canvas.
+    canvas.style.position = 'fixed';
+    canvas.style.left = '-9999px';
+    canvas.style.top = '0';
+    canvas.style.width = '1px';
+    canvas.style.height = '1px';
+    canvas.style.opacity = '0.001';
+    canvas.style.pointerEvents = 'none';
+    canvas.setAttribute('aria-hidden', 'true');
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.appendChild(canvas);
+    }
 
-    const audioTracks = audioStream ? audioStream.getAudioTracks() : [];
-    const hasAudio = audioTracks.length > 0;
-    const format = pickSupportedMimeType(hasAudio) ?? pickSupportedMimeType(false);
-    if (!format) return false;
+    const ctx = canvas.getContext('2d');
+    if (!ctx || typeof canvas.captureStream !== 'function') {
+      if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
+      return false;
+    }
+
+    // Record clean video-only MP4 so mobile MediaRecorder never stalls audio/video PTS at 0.01s
+    const format = pickSupportedMimeType(false);
+    if (!format) {
+      if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
+      return false;
+    }
 
     this.offscreenCanvas = canvas;
     this.offscreenCtx = ctx;
@@ -347,72 +367,39 @@ export class ReelRecorder {
     ctx.fillRect(0, 0, REEL_WIDTH, REEL_HEIGHT);
 
     const videoStream = canvas.captureStream(24);
-    const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
-    if (hasAudio && format.supportsAudio) {
-      for (const track of audioTracks) {
-        tracks.push(track);
-      }
-    }
-    this.combinedStream = new MediaStream(tracks);
+    const videoTracks = videoStream.getVideoTracks();
+    this.videoTrack = videoTracks[0] ?? null;
+    this.combinedStream = new MediaStream(videoTracks);
 
     const tryStartRecorder = (stream: MediaStream, fmt: ReelFormat): boolean => {
-      const hasAudioTrack = stream.getAudioTracks().length > 0;
-      const optionCandidates: MediaRecorderOptions[] = hasAudioTrack
-        ? [
-            {
-              mimeType: fmt.mimeType,
-              videoBitsPerSecond: 550_000,
-              audioBitsPerSecond: 48_000,
-            },
-            {
-              mimeType: fmt.mimeType,
-              videoBitsPerSecond: 550_000,
-            },
-          ]
-        : [
-            {
-              mimeType: fmt.mimeType,
-              videoBitsPerSecond: 550_000,
-            },
-          ];
-
-      for (const opts of optionCandidates) {
-        try {
-          const rec = new MediaRecorder(stream, opts);
-          rec.ondataavailable = (ev) => {
-            if (ev.data && ev.data.size > 0) {
-              this.chunks.push(ev.data);
-            }
-          };
-          rec.onerror = () => {
-            this.active = false;
-          };
-          rec.start(250);
-          this.recorder = rec;
-          this.chosenMime = fmt;
-          this.active = true;
-          this.startedAt = performance.now();
-          this.lastPushAt = 0;
-          return true;
-        } catch {
-          // Try next option set
-        }
+      try {
+        const rec = new MediaRecorder(stream, {
+          mimeType: fmt.mimeType,
+          videoBitsPerSecond: 550_000,
+        });
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            this.chunks.push(ev.data);
+          }
+        };
+        rec.onerror = () => {
+          this.active = false;
+        };
+        // Start WITHOUT a timeslice so MP4 writes a complete non-fragmented moov duration header on stop()
+        rec.start();
+        this.recorder = rec;
+        this.chosenMime = fmt;
+        this.active = true;
+        this.startedAt = performance.now();
+        this.lastPushAt = 0;
+        return true;
+      } catch {
+        return false;
       }
-      return false;
     };
 
     if (tryStartRecorder(this.combinedStream, format)) {
       return true;
-    }
-
-    // Fallback to video-only stream if audio+video muxing failed on this device
-    const videoOnlyFormat = pickSupportedMimeType(false);
-    if (videoOnlyFormat) {
-      const videoOnlyStream = new MediaStream(videoStream.getVideoTracks());
-      this.combinedStream = videoOnlyStream;
-      if (tryStartRecorder(videoOnlyStream, videoOnlyFormat)) {
-        return true;
-      }
     }
 
     this.abort();
@@ -431,6 +418,14 @@ export class ReelRecorder {
     if (!force && now - this.lastPushAt < 40) return;
     this.lastPushAt = now;
     drawReelCompositeFrame(this.offscreenCtx, sourceCanvas, hud, verdict);
+    const track = this.videoTrack as (MediaStreamTrack & { requestFrame?: () => void }) | null;
+    if (track && typeof track.requestFrame === 'function') {
+      try {
+        track.requestFrame();
+      } catch {
+        // Ignore on browsers where requestFrame is unsupported on timed streams
+      }
+    }
   }
 
   public pause(): void {
@@ -495,8 +490,8 @@ export class ReelRecorder {
         return;
       }
 
-      // Guard against browsers where MediaRecorder.onstop stalls
-      timeoutId = setTimeout(finalize, 1500);
+      // Guard against browsers where MediaRecorder.onstop stalls while allowing mobile MP4 moov flush
+      timeoutId = setTimeout(finalize, 5000);
       rec.onstop = finalize;
       rec.onerror = finalize;
       try {
@@ -530,6 +525,14 @@ export class ReelRecorder {
       }
       this.combinedStream = null;
     }
+    this.videoTrack = null;
+    if (this.offscreenCanvas) {
+      if (this.offscreenCanvas.parentNode) {
+        this.offscreenCanvas.parentNode.removeChild(this.offscreenCanvas);
+      }
+      this.offscreenCanvas = null;
+    }
+    this.offscreenCtx = null;
   }
 }
 
