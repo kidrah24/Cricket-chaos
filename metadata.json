@@ -1,0 +1,6 @@
+{
+  "name": "Cricket Chaos",
+  "description": "A fast-paced 2D arcade cricket pinball game where you bat through a 6-ball over, ricochet off angled bumpers, and land in scoring zones.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
