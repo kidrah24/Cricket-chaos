@@ -348,18 +348,18 @@ export function stepBallPhysics(
 
     // When scoring zones are unlocked (1+ obstacle bounces), gently settle slowing balls into the zone
     if (zonesUnlocked) {
-      const z = findZoneAtPoint(ball.x, ball.y, zones, 8);
+      const z = findZoneAtPoint(ball.x, ball.y, zones, 3);
       if (z) {
         const targetY = z.shape === 'semicircle' ? z.y - z.ry * 0.48 : z.y;
         const dx = z.x - ball.x;
         const dy = targetY - ball.y;
         const sp = Math.hypot(ball.vx, ball.vy);
-        if (sp < 410) {
-          ball.vx += dx * 7.8 * subDt;
-          ball.vy += dy * 7.8 * subDt;
-          // Smooth pocket braking so it drops cleanly into the scoring zone
-          ball.vx *= Math.exp(-3.4 * subDt);
-          ball.vy *= Math.exp(-3.4 * subDt);
+        if (sp < 300) {
+          ball.vx += dx * 4.2 * subDt;
+          ball.vy += dy * 4.2 * subDt;
+          // Subtle pocket resistance so fast balls can still roll through
+          ball.vx *= Math.exp(-2.4 * subDt);
+          ball.vy *= Math.exp(-2.4 * subDt);
         }
       }
     }

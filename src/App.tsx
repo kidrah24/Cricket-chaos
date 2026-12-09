@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Clapperboard, Hand, Pause, Volume2, VolumeX } from 'lucide-react';
+import { Clapperboard, Hand, Heart, Pause, Volume2, VolumeX } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
 import { CricketCanvas } from './components/CricketCanvas';
 import { CricketLogo } from './components/CricketLogo';
@@ -18,8 +18,8 @@ import { BallOutcome, GameScreenState, HudSnapshot } from './game/types';
 const BEST_SCORE_STORAGE_KEY = 'cricket_chaos_best_score_v1';
 
 function pickDifferentTargetScore(prev?: number): number {
-  const minTarget = 7;
-  const maxTarget = 14;
+  const minTarget = 9;
+  const maxTarget = 16;
   let candidate = minTarget + Math.floor(Math.random() * (maxTarget - minTarget + 1));
   if (prev !== undefined && candidate === prev) {
     candidate = candidate < maxTarget ? candidate + 1 : minTarget;
@@ -42,6 +42,8 @@ export default function App() {
     score: 0,
     targetScore,
     ballsLeft: 6,
+    livesLeft: 2,
+    isAllOut: false,
     currentBallIndex: 1,
     phase: 'IDLE',
     powerPct: 0,
@@ -65,6 +67,7 @@ export default function App() {
     totalScore: number;
     targetScore: number;
     isNewBest: boolean;
+    isAllOut: boolean;
   } | null>(null);
 
   const clearOldReel = useCallback(() => {
@@ -136,7 +139,12 @@ export default function App() {
   }, []);
 
   const handleOverComplete = useCallback(
-    (outcomes: BallOutcome[], totalScore: number, willFinalizeReel: boolean) => {
+    (
+      outcomes: BallOutcome[],
+      totalScore: number,
+      willFinalizeReel: boolean,
+      isAllOut: boolean
+    ) => {
       let isNewBest = false;
       if (totalScore > bestScore) {
         isNewBest = true;
@@ -155,7 +163,7 @@ export default function App() {
       } else {
         setIsFinalizingReel(false);
       }
-      setFinalResult({ outcomes, totalScore, targetScore, isNewBest });
+      setFinalResult({ outcomes, totalScore, targetScore, isNewBest, isAllOut });
       setScreenState('GAME_OVER');
     },
     [bestScore, targetScore]
@@ -170,7 +178,8 @@ export default function App() {
         ? {
             totalScore: finalResult.totalScore,
             targetScore: finalResult.targetScore,
-            didWin: finalResult.totalScore >= finalResult.targetScore,
+            didWin: !finalResult.isAllOut && finalResult.totalScore >= finalResult.targetScore,
+            isAllOut: finalResult.isAllOut,
           }
         : null;
       exportReelPosterPng(canvasElemRef.current, hud, verdict);
@@ -207,7 +216,7 @@ export default function App() {
           handleStartGame();
         } else if (screenState === 'GAME_OVER' && finalResult) {
           e.preventDefault();
-          if (finalResult.totalScore >= finalResult.targetScore) {
+          if (!finalResult.isAllOut && finalResult.totalScore >= finalResult.targetScore) {
             handleNextTarget();
           } else {
             handleRestartOver();
@@ -220,10 +229,11 @@ export default function App() {
   }, [screenState, finalResult, handleStartGame, handleRestartOver, handleNextTarget, handleToggleMute]);
 
   const runsNeeded = Math.max(0, targetScore - hud.score);
-  const targetBeaten = hud.score >= targetScore;
+  const targetBeaten = !hud.isAllOut && hud.score >= targetScore;
 
-  const overStatusText =
-    hud.phase === 'IN_FLIGHT'
+  const overStatusText = hud.isAllOut
+    ? 'All Out · Hit stumps twice!'
+    : hud.phase === 'IN_FLIGHT'
       ? hud.zonesUnlocked
         ? `Zones Armed · ${hud.obstacleBounces} Bounce${hud.obstacleBounces === 1 ? '' : 's'}`
         : 'Bank off a bumper first!'
@@ -254,33 +264,111 @@ export default function App() {
         }}
       >
         {/* Top HUD Bar */}
-        <header className="w-full flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 z-10">
-          {/* SCORE / TARGET card */}
-          <div className="bg-[#1E242B] border-2 border-[#0F1419] rounded-2xl px-2.5 sm:px-3 py-1.5 min-w-[82px] sm:min-w-[108px] text-center shadow-[0_4px_0_rgba(15,20,25,0.45)]">
-            <div className="text-[9px] sm:text-[11px] font-bold tracking-wider uppercase text-slate-300 leading-tight">
-              Score / Goal
+        <header className="w-full flex items-center justify-between gap-1 sm:gap-2 shrink-0 z-10">
+          {/* Stat Cards Group */}
+          <div className="flex flex-1 sm:flex-initial items-center gap-1 sm:gap-1.5 min-w-0">
+            {/* SCORE / GOAL card */}
+            <div
+              className="flex-1 sm:flex-initial bg-[#1E242B] border-2 border-[#0F1419] rounded-xl sm:rounded-2xl h-11 sm:h-12 px-1.5 sm:px-3 min-w-[66px] sm:min-w-[84px] flex flex-col items-center justify-center gap-0.5 shadow-[0_3px_0_rgba(15,20,25,0.45)]"
+              aria-label={`Score ${hud.score} of ${targetScore} target runs`}
+              title="Score / Target Runs"
+            >
+              <div className="text-[9px] sm:text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none whitespace-nowrap">
+                Score
+              </div>
+              <div className="h-4 sm:h-5 font-mono-tabular font-bold text-sm sm:text-lg leading-none flex items-center justify-center whitespace-nowrap">
+                <span className={targetBeaten ? 'text-emerald-400' : 'text-amber-400'}>
+                  {hud.score}
+                </span>
+                <span className="text-[11px] sm:text-sm font-semibold text-slate-400">
+                  /{targetScore}
+                </span>
+              </div>
             </div>
-            <div className="font-mono-tabular font-bold text-base sm:text-xl leading-tight flex items-baseline justify-center gap-1">
-              <span className={targetBeaten ? 'text-emerald-400' : 'text-amber-400'}>
-                {hud.score}
-              </span>
-              <span className="text-[11px] sm:text-sm text-slate-400">/ {targetScore}</span>
+
+            {/* LIVES card (mobile sits next to Score; on sm+ stays with right cluster via layout below) */}
+            <div
+              className="flex-1 sm:hidden bg-[#1E242B] border-2 border-[#0F1419] rounded-xl h-11 px-1.5 min-w-[50px] flex flex-col items-center justify-center gap-0.5 shadow-[0_3px_0_rgba(15,20,25,0.45)]"
+              aria-label={`${hud.livesLeft} of 2 lives remaining`}
+              title="2 Lives (Hitting batsman stumps costs 1 life)"
+            >
+              <div className="text-[9px] font-bold tracking-wider uppercase text-slate-300 leading-none whitespace-nowrap">
+                Lives
+              </div>
+              <div className="h-4 flex items-center justify-center gap-1">
+                {[0, 1].map((idx) => {
+                  const alive = idx < hud.livesLeft;
+                  return (
+                    <Heart
+                      key={idx}
+                      className={`w-3.5 h-3.5 transition-all ${
+                        alive
+                          ? 'text-rose-500 fill-rose-500'
+                          : 'text-slate-600 fill-transparent'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* BALLS card (mobile) */}
+            <div
+              className="flex-1 sm:hidden bg-[#1E242B] border-2 border-[#0F1419] rounded-xl h-11 px-1.5 min-w-[52px] flex flex-col items-center justify-center gap-0.5 shadow-[0_3px_0_rgba(15,20,25,0.45)]"
+              aria-label={`${hud.ballsLeft} of 6 balls remaining`}
+            >
+              <div className="text-[9px] font-bold tracking-wider uppercase text-slate-300 leading-none whitespace-nowrap">
+                Balls
+              </div>
+              <div className="h-4 font-mono-tabular font-bold text-sm leading-none flex items-center justify-center whitespace-nowrap">
+                <span className="text-amber-400">{hud.ballsLeft}</span>
+                <span className="text-[11px] font-semibold text-slate-400">/6</span>
+              </div>
             </div>
           </div>
 
-          {/* Center Logo */}
-          <div className="shrink-0 -my-1 hidden sm:block">
+          {/* Center Logo (sm+) */}
+          <div className="shrink-0 -my-1 hidden sm:flex items-center [&_svg]:w-32">
             <CricketLogo size="sm" />
           </div>
 
-          {/* BALLS LEFT + touch-friendly controls (>= 44px on mobile) */}
-          <div className="flex items-center gap-1.5">
-            <div className="bg-[#1E242B] border-2 border-[#0F1419] rounded-2xl px-2.5 sm:px-3 py-1.5 min-w-[74px] sm:min-w-[92px] text-center shadow-[0_4px_0_rgba(15,20,25,0.45)]">
-              <div className="text-[9px] sm:text-[11px] font-bold tracking-wider uppercase text-slate-300 leading-tight">
+          {/* Desktop LIVES + BALLS & Action Controls */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <div
+              className="hidden sm:flex bg-[#1E242B] border-2 border-[#0F1419] rounded-2xl h-12 px-2.5 min-w-[64px] flex-col items-center justify-center gap-0.5 shadow-[0_3px_0_rgba(15,20,25,0.45)]"
+              aria-label={`${hud.livesLeft} of 2 lives remaining`}
+              title="2 Lives (Hitting batsman stumps costs 1 life)"
+            >
+              <div className="text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none whitespace-nowrap">
+                Lives
+              </div>
+              <div className="h-5 flex items-center justify-center gap-1">
+                {[0, 1].map((idx) => {
+                  const alive = idx < hud.livesLeft;
+                  return (
+                    <Heart
+                      key={idx}
+                      className={`w-4 h-4 transition-all ${
+                        alive
+                          ? 'text-rose-500 fill-rose-500'
+                          : 'text-slate-600 fill-transparent'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              className="hidden sm:flex bg-[#1E242B] border-2 border-[#0F1419] rounded-2xl h-12 px-3 min-w-[68px] flex-col items-center justify-center gap-0.5 shadow-[0_3px_0_rgba(15,20,25,0.45)]"
+              aria-label={`${hud.ballsLeft} of 6 balls remaining`}
+            >
+              <div className="text-[10px] font-bold tracking-wider uppercase text-slate-300 leading-none whitespace-nowrap">
                 Balls
               </div>
-              <div className="font-mono-tabular font-bold text-base sm:text-xl text-amber-400 leading-tight">
-                {hud.ballsLeft} / 6
+              <div className="h-5 font-mono-tabular font-bold text-lg leading-none flex items-center justify-center whitespace-nowrap">
+                <span className="text-amber-400">{hud.ballsLeft}</span>
+                <span className="text-sm font-semibold text-slate-400">/6</span>
               </div>
             </div>
 
@@ -290,7 +378,7 @@ export default function App() {
               aria-pressed={autoRecordReel}
               aria-label={autoRecordReel ? 'Reel recording on' : 'Reel recording off'}
               title={autoRecordReel ? '9:16 Reel Recording ON' : '9:16 Reel Recording OFF'}
-              className={`w-11 h-11 sm:w-9 sm:h-9 rounded-xl border-2 border-[#0F1419] flex items-center justify-center cursor-pointer transition-colors ${
+              className={`w-11 h-11 sm:w-10 sm:h-12 rounded-xl sm:rounded-2xl border-2 border-[#0F1419] shadow-[0_3px_0_rgba(15,20,25,0.45)] flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
                 autoRecordReel
                   ? 'bg-emerald-950/90 text-emerald-300 border-emerald-500/60'
                   : 'bg-[#1E242B] hover:bg-[#2A323C] text-slate-400'
@@ -304,7 +392,7 @@ export default function App() {
               onClick={handleToggleMute}
               aria-label={isMuted ? 'Unmute sound' : 'Mute sound'}
               title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
-              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl bg-[#1E242B] hover:bg-[#2A323C] border-2 border-[#0F1419] flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
+              className="w-11 h-11 sm:w-10 sm:h-12 rounded-xl sm:rounded-2xl bg-[#1E242B] hover:bg-[#2A323C] border-2 border-[#0F1419] shadow-[0_3px_0_rgba(15,20,25,0.45)] flex items-center justify-center text-slate-200 cursor-pointer transition-colors shrink-0"
             >
               {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
@@ -319,7 +407,7 @@ export default function App() {
               disabled={screenState !== 'PLAYING' && screenState !== 'PAUSED'}
               aria-label="Pause game"
               title="Pause (Esc)"
-              className="w-11 h-11 sm:w-9 sm:h-9 rounded-xl bg-[#1E242B] hover:bg-[#2A323C] disabled:opacity-40 border-2 border-[#0F1419] flex items-center justify-center text-slate-200 cursor-pointer transition-colors"
+              className="w-11 h-11 sm:w-10 sm:h-12 rounded-xl sm:rounded-2xl bg-[#1E242B] hover:bg-[#2A323C] disabled:opacity-40 border-2 border-[#0F1419] shadow-[0_3px_0_rgba(15,20,25,0.45)] flex items-center justify-center text-slate-200 cursor-pointer transition-colors shrink-0"
             >
               <Pause className="w-4 h-4" />
             </button>
@@ -376,6 +464,7 @@ export default function App() {
                 targetScore={finalResult.targetScore}
                 bestScore={bestScore}
                 isNewBest={finalResult.isNewBest}
+                isAllOut={finalResult.isAllOut}
                 outcomes={finalResult.outcomes}
                 recordedReel={recordedReel}
                 isFinalizingReel={isFinalizingReel}

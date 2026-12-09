@@ -216,14 +216,14 @@ function isBarClear(
       pointToSegmentDist(o.ax, o.ay, ax, ay, bx, by),
       pointToSegmentDist(o.bx, o.by, ax, ay, bx, by)
     );
-    if (minDist < halfT + other.thickness * 0.5 + 24) {
+    if (minDist < halfT + other.thickness * 0.5 + 38) {
       return false;
     }
   }
 
   for (const b of bumpers) {
     const dist = pointToSegmentDist(b.x, b.y, ax, ay, bx, by);
-    if (dist < b.radius + halfT + 22) return false;
+    if (dist < b.radius + halfT + 32) return false;
   }
 
   return true;
@@ -242,11 +242,11 @@ function isBumperClear(
   for (const bar of bars) {
     const { ax, ay, bx, by } = getBarEndpoints(bar);
     const dist = pointToSegmentDist(candidate.x, candidate.y, ax, ay, bx, by);
-    if (dist < candidate.radius + bar.thickness * 0.5 + 22) return false;
+    if (dist < candidate.radius + bar.thickness * 0.5 + 32) return false;
   }
 
   for (const other of bumpers) {
-    if (Math.hypot(candidate.x - other.x, candidate.y - other.y) < candidate.radius + other.radius + 26) {
+    if (Math.hypot(candidate.x - other.x, candidate.y - other.y) < candidate.radius + other.radius + 38) {
       return false;
     }
   }
@@ -285,7 +285,7 @@ export function generateArenaLayout(): GeneratedArena {
     { id: 'zone-bot-r', x: 488, y: 748, jitterX: 18, jitterY: 14, rx: 40, ry: 28, shape: 'ellipse' },
   ];
 
-  const runPool: Array<1 | 2 | 3 | 4 | 6> = shuffleArray([6, 6, 6, 4, 4, 4, 3, 3, 2, 2, 1]);
+  const runPool: Array<1 | 2 | 3 | 4 | 6> = shuffleArray([6, 6, 4, 4, 3, 3, 2, 2, 2, 1, 1]);
 
   const zones: ScoringZone[] = zoneTemplates.map((tpl, idx) => {
     const runs = runPool[idx];
@@ -447,4 +447,65 @@ export function generateArenaLayout(): GeneratedArena {
   }
 
   return { bars, bumpers, zones };
+}
+
+/**
+ * Re-orients obstacle bars and slightly shifts bumpers between balls so players
+ * cannot repeat the exact same shot over and over.
+ */
+export function shiftObstaclesForNextBall(
+  bars: ObstacleBar[],
+  bumpers: RoundBumper[],
+  zones: ScoringZone[]
+): void {
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i];
+    const otherBars = bars.filter((_, idx) => idx !== i);
+    const prevAngle = bar.angle;
+    const prevSign = prevAngle >= 0 ? 1 : -1;
+
+    let updated: ObstacleBar | null = null;
+    for (let attempt = 0; attempt < 90; attempt++) {
+      // Strongly prefer flipping direction or rotating significantly (>= 28 deg)
+      const sign = attempt < 45 ? -prevSign : Math.random() < 0.5 ? -1 : 1;
+      const newAngle = sign * randRange(0.3, 1.15);
+      if (Math.abs(newAngle - prevAngle) < 0.48 && attempt < 70) {
+        continue;
+      }
+      const jitter = attempt < 30 ? 0 : 18;
+      const candidate: ObstacleBar = {
+        ...bar,
+        x: bar.x + randRange(-jitter, jitter),
+        y: bar.y + randRange(-jitter, jitter),
+        angle: newAngle,
+        flash: 0.55,
+      };
+      if (isBarClear(candidate, otherBars, bumpers, zones)) {
+        updated = candidate;
+        break;
+      }
+    }
+
+    if (updated) {
+      bars[i] = updated;
+    }
+  }
+
+  for (let i = 0; i < bumpers.length; i++) {
+    const bumper = bumpers[i];
+    const otherBumpers = bumpers.filter((_, idx) => idx !== i);
+    for (let attempt = 0; attempt < 45; attempt++) {
+      const candidate: RoundBumper = {
+        ...bumper,
+        x: bumper.x + randRange(-26, 26),
+        y: bumper.y + randRange(-26, 26),
+        kickSpeed: Math.round(randRange(215, 265)),
+        flash: 0.45,
+      };
+      if (isBumperClear(candidate, bars, otherBumpers, zones)) {
+        bumpers[i] = candidate;
+        break;
+      }
+    }
+  }
 }

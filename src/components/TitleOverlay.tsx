@@ -23,7 +23,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <CricketLogo size="lg" />
 
         <p className="text-xs sm:text-sm text-slate-200 leading-relaxed max-w-xs">
-          Bank shots off angled bumpers and pinball pucks into scoring zones. Beat the target score in 6 balls—or you lose!
+          Bank shots off shifting obstacles into scoring zones. Beat the target in 6 balls—hit the batsman&apos;s stumps twice and you&apos;re out!
         </p>
 
         <div className="w-full grid grid-cols-3 gap-2 text-xs text-slate-300 bg-[#12181E] rounded-2xl p-2.5 sm:p-3 border border-white/10">
@@ -40,10 +40,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             <span>Balls</span>
           </div>
           <div className="flex flex-col items-center gap-0.5">
-            <span className="font-mono-tabular font-extrabold text-lg text-purple-400">
-              1+
+            <span className="font-mono-tabular font-extrabold text-lg text-rose-400">
+              2
             </span>
-            <span>Bumper Hit</span>
+            <span>Lives</span>
           </div>
         </div>
 

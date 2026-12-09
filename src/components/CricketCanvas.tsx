@@ -6,6 +6,7 @@ import {
   BALL_RADIUS,
   generateArenaLayout,
   PITCH,
+  shiftObstaclesForNextBall,
 } from '../game/arenaLayout';
 import {
   clamp,
@@ -36,12 +37,18 @@ interface CricketCanvasProps {
   targetScore: number;
   autoRecordReel: boolean;
   onHudUpdate: (snapshot: HudSnapshot) => void;
-  onOverComplete: (outcomes: BallOutcome[], totalScore: number, willFinalizeReel: boolean) => void;
+  onOverComplete: (
+    outcomes: BallOutcome[],
+    totalScore: number,
+    willFinalizeReel: boolean,
+    isAllOut: boolean
+  ) => void;
   onReelReady: (reel: RecordedReel | null) => void;
   onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
 }
 
 const TOTAL_BALLS = 6;
+const MAX_LIVES = 2;
 const MIN_LAUNCH_SPEED = 400;
 const MAX_LAUNCH_SPEED = 1180;
 const PARTICLE_POOL_SIZE = 140;
@@ -98,6 +105,8 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
   const simRef = useRef({
     score: 0,
     ballsLeft: TOTAL_BALLS,
+    wicketsLost: 0,
+    hitTopStumpsThisBall: false,
     currentBallIndex: 1,
     phase: 'IDLE' as BallPhase,
     phaseTimer: 0,
@@ -150,6 +159,8 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     const layout = generateArenaLayout();
     s.score = 0;
     s.ballsLeft = TOTAL_BALLS;
+    s.wicketsLost = 0;
+    s.hitTopStumpsThisBall = false;
     s.currentBallIndex = 1;
     s.outcomes = [];
     s.bars = layout.bars;
@@ -249,6 +260,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     s.obstacleBounces = 0;
     s.wallBounces = 0;
     s.zonesUnlocked = false;
+    s.hitTopStumpsThisBall = false;
     s.stumpsScattered = 0;
     s.bowlerStumpsScattered = 0;
     s.isAiming = false;
@@ -381,10 +393,13 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
   function buildHudSnapshot(): HudSnapshot {
     const s = simRef.current;
     const powerPct = s.isAiming ? Math.round(s.aimPower * 100) : 0;
+    const livesLeft = Math.max(0, MAX_LIVES - s.wicketsLost);
     return {
       score: s.score,
       targetScore: targetScoreRef.current,
       ballsLeft: s.ballsLeft,
+      livesLeft,
+      isAllOut: s.wicketsLost >= MAX_LIVES,
       currentBallIndex: s.currentBallIndex,
       phase: s.phase,
       powerPct,
@@ -400,7 +415,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
     const s = simRef.current;
     const powerPct = s.isAiming ? Math.round(s.aimPower * 100) : 0;
     const target = targetScoreRef.current;
-    const sig = `${s.score}|${target}|${s.ballsLeft}|${s.currentBallIndex}|${s.phase}|${powerPct}|${s.isAiming}|${s.obstacleBounces}|${s.zonesUnlocked}|${s.outcomes.length}`;
+    const sig = `${s.score}|${target}|${s.ballsLeft}|${s.wicketsLost}|${s.currentBallIndex}|${s.phase}|${powerPct}|${s.isAiming}|${s.obstacleBounces}|${s.zonesUnlocked}|${s.outcomes.length}`;
     if (!force && sig === s.lastHudSig) return;
     s.lastHudSig = sig;
     callbacksRef.current.onHudUpdate(buildHudSnapshot());
@@ -641,14 +656,52 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
 
             if (events.hitTopStumps) {
               s.stumpsScattered = 1;
-              s.obstacleBounces++;
-              if (!s.zonesUnlocked) s.zonesUnlocked = true;
               soundEngine.playStumpsClatter();
-              addCallout(PITCH.centerX, PITCH.batsmanStumpsY - 26, 'STUMPS!', '#FCD34D', undefined, 0.82);
-              spawnParticles(PITCH.centerX, PITCH.batsmanStumpsY, 8, ['#FDE68A', '#D99B43'], 60, 150, 'circle', 0.4);
+              spawnParticles(PITCH.centerX, PITCH.batsmanStumpsY, 10, ['#FDE68A', '#D99B43', '#FB7185'], 65, 165, 'circle', 0.45);
+              if (!s.hitTopStumpsThisBall) {
+                s.hitTopStumpsThisBall = true;
+                s.wicketsLost++;
+                s.shakeTime = 0.2;
+                s.shakeMag = 5;
+                if (s.wicketsLost >= MAX_LIVES) {
+                  // Second wicket ends the game immediately after a brief settle pause
+                  s.ball.vx = 0;
+                  s.ball.vy = 0;
+                  s.phase = 'SETTLED';
+                  s.phaseTimer = 0;
+                  addCallout(
+                    PITCH.centerX,
+                    PITCH.batsmanStumpsY - 28,
+                    'ALL OUT!',
+                    '#FB7185',
+                    'Hit stumps twice',
+                    1.08
+                  );
+                  soundEngine.playScore(0);
+                  s.outcomes.push({
+                    ballNumber: s.currentBallIndex,
+                    runs: 0,
+                    obstacleBounces: s.obstacleBounces,
+                    wallBounces: s.wallBounces,
+                    zoneLabel: 'ALL OUT',
+                  });
+                  s.ballsLeft = Math.max(0, TOTAL_BALLS - s.outcomes.length);
+                  emitHud(true);
+                } else {
+                  addCallout(
+                    PITCH.centerX,
+                    PITCH.batsmanStumpsY - 28,
+                    'HIT WICKET!',
+                    '#FB7185',
+                    '1 life left',
+                    0.96
+                  );
+                  emitHud(true);
+                }
+              }
             }
 
-            if (events.hitBowlerStumps) {
+            if (events.hitBowlerStumps && s.phase === 'IN_FLIGHT') {
               s.bowlerStumpsScattered = 1;
               s.obstacleBounces++;
               if (!s.zonesUnlocked) s.zonesUnlocked = true;
@@ -657,7 +710,7 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
               spawnParticles(PITCH.centerX, PITCH.bowlerStumpsY, 8, ['#FDE68A', '#D99B43'], 60, 150, 'circle', 0.4);
             }
 
-            if (events.hitWall) {
+            if (events.hitWall && s.phase === 'IN_FLIGHT') {
               s.wallBounces++;
               soundEngine.playWallBounce();
               spawnParticles(s.ball.x, s.ball.y, 5, ['#FFFDF5', '#86EFAC'], 40, 110, 'circle', 0.25);
@@ -665,14 +718,17 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
 
             // Check if ball has come to rest
             const speed = Math.hypot(s.ball.vx, s.ball.vy);
-            if ((speed <= SETTLE_SPEED_THRESHOLD && s.flightTime > 0.28) || s.flightTime > 9.5) {
+            if (
+              s.phase === 'IN_FLIGHT' &&
+              ((speed <= SETTLE_SPEED_THRESHOLD && s.flightTime > 0.28) || s.flightTime > 9.5)
+            ) {
               s.ball.vx = 0;
               s.ball.vy = 0;
               s.phase = 'SETTLED';
               s.phaseTimer = 0;
 
               const landedZone = s.zonesUnlocked
-                ? findZoneAtPoint(s.ball.x, s.ball.y, s.zones, 8)
+                ? findZoneAtPoint(s.ball.x, s.ball.y, s.zones, 4)
                 : null;
 
               const runs = landedZone ? landedZone.runs : 0;
@@ -773,9 +829,11 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
           } else if (s.phase === 'SETTLED') {
             s.phaseTimer += dt;
             if (s.phaseTimer >= 1.2) {
-              if (s.ballsLeft <= 0 || s.score >= targetScoreRef.current) {
+              const isAllOut = s.wicketsLost >= MAX_LIVES;
+              const didWin = !isAllOut && s.score >= targetScoreRef.current;
+              if (s.ballsLeft <= 0 || didWin || isAllOut) {
                 s.phase = 'IDLE';
-                if (s.score >= targetScoreRef.current) {
+                if (didWin) {
                   soundEngine.playOverComplete();
                 } else {
                   soundEngine.playOverLost();
@@ -786,7 +844,8 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
                   const finalVerdict: ReelVerdict = {
                     totalScore: s.score,
                     targetScore: targetScoreRef.current,
-                    didWin: s.score >= targetScoreRef.current,
+                    didWin,
+                    isAllOut,
                   };
                   reelRecorderRef.current.pushFrame(canvas, snap, finalVerdict, true);
                   reelRecorderRef.current.stop().then((reel) => {
@@ -796,9 +855,15 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
                   callbacksRef.current.onReelReady(null);
                 }
                 emitHud(true);
-                callbacksRef.current.onOverComplete([...s.outcomes], s.score, willFinalizeReel);
+                callbacksRef.current.onOverComplete(
+                  [...s.outcomes],
+                  s.score,
+                  willFinalizeReel,
+                  isAllOut
+                );
               } else {
                 s.currentBallIndex++;
+                shiftObstaclesForNextBall(s.bars, s.bumpers, s.zones);
                 startNextDelivery();
               }
             }
@@ -851,14 +916,17 @@ export const CricketCanvas: React.FC<CricketCanvasProps> = ({
       // Push 9:16 Reel composite frame when actively recording
       if (reelRecorderRef.current.isRecording() && screenStateRef.current === 'PLAYING') {
         const snap = buildHudSnapshot();
+        const isAllOut = s.wicketsLost >= MAX_LIVES;
+        const didWin = !isAllOut && s.score >= targetScoreRef.current;
         const showVerdict =
           s.phase === 'SETTLED' &&
-          (s.ballsLeft <= 0 || s.score >= targetScoreRef.current) &&
+          (s.ballsLeft <= 0 || didWin || isAllOut) &&
           s.phaseTimer >= 0.25
             ? {
                 totalScore: s.score,
                 targetScore: targetScoreRef.current,
-                didWin: s.score >= targetScoreRef.current,
+                didWin,
+                isAllOut,
               }
             : null;
         reelRecorderRef.current.pushFrame(canvas, snap, showVerdict);

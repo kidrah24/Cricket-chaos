@@ -16,6 +16,7 @@ interface GameOverModalProps {
   targetScore: number;
   bestScore: number;
   isNewBest: boolean;
+  isAllOut?: boolean;
   outcomes: BallOutcome[];
   recordedReel: RecordedReel | null;
   isFinalizingReel: boolean;
@@ -38,6 +39,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   targetScore,
   bestScore,
   isNewBest,
+  isAllOut = false,
   outcomes,
   recordedReel,
   isFinalizingReel,
@@ -47,7 +49,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onNextTarget,
 }) => {
   const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const didWin = totalScore >= targetScore;
+  const didWin = !isAllOut && totalScore >= targetScore;
   const deficit = targetScore - totalScore;
 
   const canShare = useMemo(() => canShareReelFile(recordedReel), [recordedReel]);
@@ -95,7 +97,13 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             ) : (
               <ShieldAlert className="w-4 h-4" />
             )}
-            <span>{didWin ? 'Target Beaten · You Win!' : 'Target Missed · You Lose'}</span>
+            <span>
+              {didWin
+                ? 'Target Beaten · You Win!'
+                : isAllOut
+                  ? 'All Out · You Lose'
+                  : 'Target Missed · You Lose'}
+            </span>
           </div>
 
           <div className="flex items-baseline gap-2 mt-0.5">
@@ -116,7 +124,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               ? outcomes.length < 6
                 ? `Won in ${outcomes.length} ball${outcomes.length === 1 ? '' : 's'} (+${totalScore - targetScore} ahead)`
                 : `Cleared target by +${totalScore - targetScore} run${totalScore - targetScore === 1 ? '' : 's'}`
-              : `Fell ${deficit} run${deficit === 1 ? '' : 's'} short of ${targetScore}`}
+              : isAllOut
+                ? 'Hit batsman stumps twice (0 lives left)'
+                : `Fell ${deficit} run${deficit === 1 ? '' : 's'} short of ${targetScore}`}
           </span>
         </div>
 

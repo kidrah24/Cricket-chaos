@@ -13,6 +13,7 @@ export interface ReelVerdict {
   totalScore: number;
   targetScore: number;
   didWin: boolean;
+  isAllOut?: boolean;
 }
 
 export interface RecordedReel {
@@ -170,7 +171,15 @@ export function drawReelCompositeFrame(
     ctx.textBaseline = 'middle';
     ctx.fillStyle = verdict.didWin ? '#34D399' : '#FB7185';
     ctx.font = '900 54px Outfit, system-ui, sans-serif';
-    ctx.fillText(verdict.didWin ? 'TARGET BEATEN!' : 'TARGET MISSED', 540, 835);
+    ctx.fillText(
+      verdict.didWin
+        ? 'TARGET BEATEN!'
+        : verdict.isAllOut
+          ? 'ALL OUT!'
+          : 'TARGET MISSED',
+      540,
+      835
+    );
 
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '800 84px "JetBrains Mono", monospace';
@@ -179,7 +188,11 @@ export function drawReelCompositeFrame(
     ctx.fillStyle = '#CBD5E1';
     ctx.font = '700 30px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.fillText(
-      verdict.didWin ? 'OVER WON IN STYLE' : 'BETTER LUCK NEXT OVER',
+      verdict.didWin
+        ? 'OVER WON IN STYLE'
+        : verdict.isAllOut
+          ? 'HIT STUMPS TWICE'
+          : 'BETTER LUCK NEXT OVER',
       540,
       1015
     );

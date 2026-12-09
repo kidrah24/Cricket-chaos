@@ -99,6 +99,8 @@ export interface HudSnapshot {
   score: number;
   targetScore: number;
   ballsLeft: number; // 6 down to 0
+  livesLeft: number; // 2 down to 0
+  isAllOut: boolean;
   currentBallIndex: number; // 1..6
   phase: BallPhase;
   powerPct: number; // 0..100
